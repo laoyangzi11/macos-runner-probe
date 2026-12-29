@@ -1,0 +1,26 @@
+name: Build TB710FU boot shim and ADT helpers
+on:
+  push:
+    branches: [pack-helpers]
+  workflow_dispatch:
+
+jobs:
+  build-helpers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm device-tree-compiler
+      - name: Build shim, hardware.dtb, ADT and unixnu.toml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 /tmp/helper_build.py
+      - name: Upload helpers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tb710-pack-helpers-${{ github.run_id }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

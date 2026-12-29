@@ -1,20 +1,13 @@
-import base64, hashlib, json, os, struct, subprocess, sys, urllib.request, zipfile
+import hashlib, json, struct, subprocess, sys, zipfile
 from pathlib import Path
 import tomllib
 
 work = Path.cwd()
 out = work / "out"
 out.mkdir(exist_ok=True)
+inp = work / "inputs"
 
-def get_url(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "ci-helper"})
-    tok = os.environ.get("GH_TOKEN")
-    if tok and url.startswith("https://api.github.com"):
-        req.add_header("Authorization", f"token {tok}")
-    return urllib.request.urlopen(req, timeout=120).read()
-
-(work / "BootShim.S").write_bytes(get_url("https://github.com/UniXNU/uefi-sheng/raw/66421cb7bb5694843aec8de1ca3d1de4c20cca38/BootShim/BootShim.S"))
-subprocess.run(["clang", "--target=aarch64-none-elf", "-c", "-DFD_BASE=0xA7100000", "-DFD_SIZE=0x300000", "-DREQUIRES_KERNEL_HEADER=1", "BootShim.S", "-o", "shim.o"], check=True)
+subprocess.run(["clang", "--target=aarch64-none-elf", "-c", "-DFD_BASE=0xA7100000", "-DFD_SIZE=0x300000", "-DREQUIRES_KERNEL_HEADER=1", str(inp / "BootShim.S"), "-o", "shim.o"], check=True)
 subprocess.run(["llvm-objcopy", "-O", "binary", "shim.o", str(out / "shim_192.bin")], check=True)
 shim = (out / "shim_192.bin").read_bytes()
 assert len(shim) == 192, len(shim)
@@ -29,30 +22,19 @@ assert dtb[:4] == b"\xd0\x0d\xfe\xed" and struct.unpack_from(">I", dtb, 4)[0] ==
 print("hardware.dtb size:", len(dtb), hashlib.sha256(dtb).hexdigest())
 
 uni_sha = "0c1bac3d51a3009dca1708b15a5198f4b43d057a"
-uz = get_url(f"https://codeload.github.com/UniXNU/UniXNU/zip/{uni_sha}")
-(work / "uni.zip").write_bytes(uz)
-zipfile.ZipFile(work / "uni.zip").extractall(work / "uni_src")
-uni_root = next((work / "uni_src").iterdir())
+uni_root = work / "uni_src"
+uni_root.mkdir(exist_ok=True)
+zipfile.ZipFile(inp / "unixnu-src.zip").extractall(uni_root)
 sys.path.insert(0, str(uni_root))
 
-soc_toml_bytes = get_url("https://github.com/loolooc/UniXNU-sm8650-common/raw/0ecf7ae0e65eae5f1771edf2c94d93b09b3cf0ef/soc.toml")
-(work / "soc.toml").write_bytes(soc_toml_bytes)
-
-gh_headers = {"Authorization": f"token {os.environ['GH_TOKEN']}"} if os.environ.get("GH_TOKEN") else {}
-req = urllib.request.Request("https://api.github.com/repos/limingerf/UniXNU-tb710fu/branches/main", headers={"User-Agent": "ci-helper", **gh_headers})
-dev_sha = json.loads(urllib.request.urlopen(req, timeout=60).read())["commit"]["sha"]
-board_bytes = get_url(f"https://github.com/limingerf/UniXNU-tb710fu/raw/{dev_sha}/board.toml")
-(work / "board.toml").write_bytes(board_bytes)
-check_adt_src = get_url(f"https://github.com/limingerf/UniXNU-tb710fu/raw/{dev_sha}/tools/check_adt_identity.py")
-(work / "check_adt_identity.py").write_bytes(check_adt_src)
-
+dev_sha = "bf0838d06cd6aa7c33d939f428a0bd99aa9b775c"
 from scripts.unixnu import devicetree as dt_mod, profiles as prof_mod
 arch_profile_path = uni_root / "profiles/os/macos-27.3-26C5035r/profile.toml"
 os_toml = tomllib.loads(arch_profile_path.read_text())
 arch_name = os_toml.get("os", {}).get("arch", "arm64")
 arch_toml = tomllib.loads((uni_root / "profiles/arch" / arch_name / "profile.toml").read_text())
-soc_toml = tomllib.loads((work / "soc.toml").read_text())
-dev_toml = tomllib.loads((work / "board.toml").read_text())
+soc_toml = tomllib.loads((inp / "soc.toml").read_text())
+dev_toml = tomllib.loads((inp / "board.toml").read_text())
 
 merged = {}
 for part in (arch_toml, soc_toml, os_toml, dev_toml):
@@ -68,11 +50,9 @@ adt_bytes = dt_mod.generate(out / "hardware.dtb", merged, unique_chip_id="0xcb0d
 (out / "kernel.macho.adt").write_bytes(adt_bytes)
 print("kernel.macho.adt size:", len(adt_bytes), hashlib.sha256(adt_bytes).hexdigest())
 
-# run official check_adt_identity.py
-subprocess.run([sys.executable, str(work / "check_adt_identity.py"), "--adt", str(out / "kernel.macho.adt"), "--require-model", "Mac17,11"], check=True)
+subprocess.run([sys.executable, str(inp / "check_adt_identity.py"), "--adt", str(out / "kernel.macho.adt"), "--require-model", "Mac17,11"], check=True)
 
-# deeper baseline checks: /arm-io base 0x17000000, intc props, PackedRAMDisk mapping
-sys.path.insert(0, str(work))
+sys.path.insert(0, str(inp))
 import check_adt_identity as cai
 root_props, children = cai.read_nodes(adt_bytes)
 arm_io = next(c for c in children if cai.name_of(c) == "arm-io")
@@ -89,12 +69,11 @@ mmap = next(c for c in chosen[1] if cai.name_of(c) == "memory-map")
 mmap_keys = [k for k, _ in mmap[0] if k != "name"]
 assert "PackedRAMDisk" in mmap_keys and "TrustCache" in mmap_keys and "GpuAddon" in mmap_keys, mmap_keys
 
-# unixnu.toml via payload.py exact formula
 spec = merged["payload"]
 line = " ".join(spec["kernel_args"])
 assert "data-reset" not in line
-config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "xnu"\n'
-          f'[kits]\nautoload = false\n[[entry]]\nid = "xnu"\ntitle = "UniXNU"\ntype = "xnu"\n'
+config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "xnu"\n[kits]\nautoload = false\n'
+          f'[[entry]]\nid = "xnu"\ntitle = "{spec.get("title", "UniXNU")}"\ntype = "xnu"\n'
           f'path = "Payloads/kernel.macho"\ninitrd = "Payloads/scratch-data.img"\nargs = "{line}"\n'
           '[[entry]]\nid = "reset"\ntitle = "Restart"\ntype = "action"\naction = "reset"\n'
           '[[entry]]\nid = "shutdown"\ntitle = "Power off"\ntype = "action"\naction = "shutdown"\n')

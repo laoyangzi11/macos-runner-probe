@@ -1,0 +1,13 @@
+name: Probe macos-26
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Hello
+        run: |
+          sw_vers
+          xcodebuild -version
+          ls /Applications | grep -i xcode || true

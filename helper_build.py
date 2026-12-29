@@ -25,7 +25,7 @@ print("BootShim verified:", len(shim), vals, hashlib.sha256(shim).hexdigest())
 
 subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", str(out / "hardware.dtb"), str(work / "hardware.dts")], check=True)
 dtb = (out / "hardware.dtb").read_bytes()
-assert dtb[:4] == b"\xd0\x0d\xfe\xed" and struct.unpack(">I", dtb, 4)[0] == len(dtb)
+assert dtb[:4] == b"\xd0\x0d\xfe\xed" and struct.unpack_from(">I", dtb, 4)[0] == len(dtb)
 print("hardware.dtb size:", len(dtb), hashlib.sha256(dtb).hexdigest())
 
 uni_sha = "0c1bac3d51a3009dca1708b15a5198f4b43d057a"
@@ -64,7 +64,7 @@ merged.setdefault("payload", {}).setdefault("adt", {})["packed_data_ramdisk"] = 
 merged["payload"]["title"] = "UniXNU"
 merged["payload"].setdefault("size_mib", 86)
 
-adt_bytes = dt_mod.generate(dtb, merged, unique_chip_id="0xcb0de6ad", data=True, trust=True, addon=True, root_policies=False)
+adt_bytes = dt_mod.generate(out / "hardware.dtb", merged, unique_chip_id="0xcb0de6ad", data=True, trust=True, addon=True, root_policies=False)
 (out / "kernel.macho.adt").write_bytes(adt_bytes)
 print("kernel.macho.adt size:", len(adt_bytes), hashlib.sha256(adt_bytes).hexdigest())
 
